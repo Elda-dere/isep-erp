@@ -8,11 +8,11 @@ const props = defineProps({
     enabled: Boolean,
     localIp: {
         type: String,
-        default: '10.4.108.201',
+        default: '192.168.1.15',
     },
     availableIps: {
         type: Array,
-        default: () => ['10.4.108.201'],
+        default: () => ['192.168.1.15'],
     },
 });
 
