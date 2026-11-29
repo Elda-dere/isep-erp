@@ -53,23 +53,35 @@ class AttendanceLocationService
             ];
         }
 
-        // 2. Validate GPS accuracy if provided
-        if ($accuracy !== null && $accuracy > self::MAX_ACCEPTABLE_ACCURACY_METERS) {
-            return [
-                'valid' => false,
-                'distance' => -1,
-                'message' => "GPS accuracy is insufficient ({$accuracy}m). Please enable high-accuracy GPS or move closer to an open window.",
-            ];
+        try {
+            $settings = $settings ?? CompanyAttendanceSetting::current();
+        } catch (\Throwable) {
+            $settings = null;
         }
 
-        $settings = $settings ?? CompanyAttendanceSetting::current();
-
-        // 3. If GPS is not strictly required by policy, allow through
-        if (! $settings->require_gps) {
+        // 2. If GPS is not strictly required by policy, allow through
+        if ($settings && ! $settings->require_gps) {
             return [
                 'valid' => true,
                 'distance' => 0,
                 'message' => 'GPS verification bypassed per company attendance policy.',
+            ];
+        }
+
+        // 3. Validate GPS accuracy if provided
+        $maxAccuracy = self::MAX_ACCEPTABLE_ACCURACY_METERS;
+        try {
+            if (function_exists('app') && app()->bound('config')) {
+                $maxAccuracy = (int) config('erp.attendance.max_accuracy_meters', self::MAX_ACCEPTABLE_ACCURACY_METERS);
+            }
+        } catch (\Throwable) {
+            $maxAccuracy = self::MAX_ACCEPTABLE_ACCURACY_METERS;
+        }
+        if ($accuracy !== null && $accuracy > $maxAccuracy) {
+            return [
+                'valid' => false,
+                'distance' => -1,
+                'message' => "GPS accuracy is insufficient ({$accuracy}m). Please enable 'Precise Location' in your browser/phone settings or move closer to an open window.",
             ];
         }
 

@@ -76,11 +76,20 @@ function calculateHaversine(lat1, lon1, lat2, lon2) {
 }
 
 function saveGpsPosition(coords, accuracy) {
+    const roundedAcc = accuracy ? Math.round(accuracy) : null;
+
+    // If we already have an accurate fix (<= 250m), avoid replacing it with a coarse cellular estimate (> 250m)
+    if (employeeGps.value && gpsAccuracy.value !== null && roundedAcc !== null) {
+        if (roundedAcc > 250 && gpsAccuracy.value <= 250) {
+            return;
+        }
+    }
+
     employeeGps.value = {
         latitude: coords.latitude,
         longitude: coords.longitude,
     };
-    gpsAccuracy.value = accuracy ? Math.round(accuracy) : null;
+    gpsAccuracy.value = roundedAcc;
 
     if (props.companyLocation?.latitude && props.companyLocation?.longitude) {
         distanceMeters.value = calculateHaversine(
@@ -100,54 +109,64 @@ function queryPosition(options) {
     });
 }
 
-async function updateGpsPosition() {
+async function updateGpsPosition(forceRefresh = false) {
     if (!navigator.geolocation) {
         gpsError.value = 'Geolocation is not supported by your mobile browser.';
         return Promise.reject(new Error(gpsError.value));
     }
 
-    if (employeeGps.value) {
+    if (!forceRefresh && employeeGps.value && (gpsAccuracy.value === null || gpsAccuracy.value <= 250)) {
         return employeeGps.value;
     }
 
     isGpsLoading.value = true;
     gpsError.value = '';
 
-    // Strategy 1: High accuracy GNSS attempt (quick 6s window)
+    // Strategy 1: High accuracy GPS attempt (12s window)
     try {
         const pos = await queryPosition({
             enableHighAccuracy: true,
-            timeout: 6000,
-            maximumAge: GPS_MAX_AGE_MS,
+            timeout: 12000,
+            maximumAge: forceRefresh ? 0 : GPS_MAX_AGE_MS,
         });
         saveGpsPosition(pos.coords, pos.coords.accuracy);
         return employeeGps.value;
     } catch (e1) {
-        console.warn('High-accuracy GNSS fix took too long or was weak indoors. Trying fused network location:', e1);
+        console.warn('High-accuracy GNSS fix took too long or was weak indoors. Trying fused network query:', e1);
     }
 
-    // Strategy 2: Fused network / Wi-Fi positioning (enableHighAccuracy: false)
-    // Uses Google Location Services (Wi-Fi APs / cellular towers), which almost never times out indoors
+    // Strategy 2: High accuracy retry with shorter cached age
     try {
         const pos2 = await queryPosition({
-            enableHighAccuracy: false,
-            timeout: GPS_TIMEOUT_MS,
-            maximumAge: 300000, // 5 minutes cached fix
+            enableHighAccuracy: true,
+            timeout: 15000,
+            maximumAge: 60000,
         });
         saveGpsPosition(pos2.coords, pos2.coords.accuracy);
         return employeeGps.value;
     } catch (e2) {
-        isGpsLoading.value = false;
-        let msg = 'Failed to acquire location.';
-        if (e2.code === 1) {
-            msg = 'Location permission was denied. Tap the lock/tune icon in the browser address bar and enable Location.';
-        } else if (e2.code === 2) {
-            msg = 'Location unavailable. Please make sure "Location" is turned ON in your phone quick settings.';
-        } else if (e2.code === 3) {
-            msg = 'GPS acquisition timed out. Please ensure phone Location (GPS) is turned ON and tap Retry GPS.';
+        // Strategy 3: Fused fallback with enableHighAccuracy: false
+        try {
+            const pos3 = await queryPosition({
+                enableHighAccuracy: false,
+                timeout: 10000,
+                maximumAge: 300000,
+            });
+            saveGpsPosition(pos3.coords, pos3.coords.accuracy);
+            return employeeGps.value;
+        } catch (e3) {
+            isGpsLoading.value = false;
+            let msg = 'Failed to acquire location.';
+            if (e3.code === 1 || e2.code === 1) {
+                msg = 'Location permission was denied. Tap the lock/tune icon in the browser address bar and enable "Precise Location".';
+            } else if (e3.code === 2 || e2.code === 2) {
+                msg = 'Location unavailable. Please make sure "Location" is turned ON in your phone quick settings.';
+            } else if (e3.code === 3 || e2.code === 3) {
+                msg = 'GPS acquisition timed out. Please ensure phone Location (GPS) is turned ON and tap Retry GPS.';
+            }
+            gpsError.value = msg;
+            throw new Error(msg);
         }
-        gpsError.value = msg;
-        throw new Error(msg);
     }
 }
 
@@ -158,9 +177,9 @@ function startGpsWatch() {
             (pos) => saveGpsPosition(pos.coords, pos.coords.accuracy),
             (err) => console.warn('Background GPS watch notice:', err.message),
             {
-                enableHighAccuracy: false,
-                maximumAge: 60000,
-                timeout: 25000,
+                enableHighAccuracy: true,
+                maximumAge: 10000,
+                timeout: 20000,
             }
         );
     } catch (e) {
@@ -324,19 +343,19 @@ async function submitAttendanceToken(token) {
     processingStatusText.value = 'Verifying QR token & GPS location...';
 
     try {
-        // Step 1: Ensure GPS coordinates are present
+        // Step 1: Ensure GPS coordinates are present and refined
         let coords = employeeGps.value;
-        if (!coords) {
-            processingStatusText.value = 'Acquiring GPS location to verify presence...';
+        if (!coords || (props.companyLocation?.require_gps && gpsAccuracy.value !== null && gpsAccuracy.value > 250)) {
+            processingStatusText.value = 'Refining high-accuracy GPS location...';
             try {
-                const pos = await updateGpsPosition();
+                const pos = await updateGpsPosition(true);
                 coords = { latitude: pos.latitude, longitude: pos.longitude };
             } catch (gpsErr) {
                 console.warn('GPS acquire error:', gpsErr);
-                if (props.companyLocation?.require_gps) {
-                    throw new Error(gpsErr.message || 'GPS location is required to verify physical presence. Please enable GPS.');
+                if (props.companyLocation?.require_gps && !coords) {
+                    throw new Error(gpsErr.message || 'GPS location is required to verify physical presence. Please enable Precise Location.');
                 }
-                coords = {
+                coords = coords || {
                     latitude: props.companyLocation?.latitude || 0,
                     longitude: props.companyLocation?.longitude || 0,
                 };
@@ -566,15 +585,19 @@ onBeforeUnmount(() => {
             <!-- GPS Geofence Radar Pill -->
             <div
                 class="rounded-xl px-3 py-2 text-xs flex items-center justify-between border"
-                :class="isWithinGeofence ? 'bg-emerald-50/70 border-emerald-200 text-emerald-800' : 'bg-rose-50 border-rose-200 text-rose-800'"
+                :class="gpsAccuracy && gpsAccuracy > 250 ? 'bg-amber-50 border-amber-300 text-amber-900' : isWithinGeofence ? 'bg-emerald-50/70 border-emerald-200 text-emerald-800' : 'bg-rose-50 border-rose-200 text-rose-800'"
             >
                 <div class="flex items-center gap-2">
-                    <span v-if="distanceMeters !== null" class="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
+                    <span v-if="gpsAccuracy && gpsAccuracy > 250" class="h-2 w-2 rounded-full bg-amber-500 shrink-0" />
+                    <span v-else-if="distanceMeters !== null" class="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
                     <span v-else-if="isGpsLoading" class="h-2 w-2 rounded-full bg-amber-500 animate-ping shrink-0" />
                     <span v-else class="h-2 w-2 rounded-full bg-rose-500 shrink-0" />
 
-                    <span v-if="distanceMeters !== null">
-                        GPS Ready ({{ distanceMeters }}m to office • perimeter: {{ companyLocation?.allowed_radius }}m)
+                    <span v-if="gpsAccuracy && gpsAccuracy > 250">
+                        GPS Coarse (±{{ gpsAccuracy }}m) • Ensure "Precise Location" is enabled
+                    </span>
+                    <span v-else-if="distanceMeters !== null">
+                        GPS Ready ({{ distanceMeters }}m to office • ±{{ gpsAccuracy }}m accuracy)
                     </span>
                     <span v-else-if="isGpsLoading">Acquiring GPS fix in background...</span>
                     <span v-else-if="gpsError" class="line-clamp-1">{{ gpsError }}</span>
@@ -584,7 +607,7 @@ onBeforeUnmount(() => {
                 <button
                     type="button"
                     class="font-semibold underline text-xs shrink-0 ml-2"
-                    @click="updateGpsPosition"
+                    @click="updateGpsPosition(true)"
                 >
                     Retry GPS
                 </button>
@@ -708,7 +731,7 @@ onBeforeUnmount(() => {
                         <button
                             type="button"
                             class="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 border border-slate-700 px-3.5 py-2.5 text-xs font-bold text-slate-200 hover:bg-slate-700 transition"
-                            @click="updateGpsPosition().then(() => resumeScanner()).catch(() => {})"
+                            @click="updateGpsPosition(true).then(() => resumeScanner()).catch(() => {})"
                         >
                             <svg class="h-4 w-4 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
                             Retry GPS

@@ -20,4 +20,11 @@ return [
     // Password for the sample accounts of DemoSeeder (local development only).
     'demo_password' => env('DEMO_PASSWORD'),
 
+    /*
+    | Attendance configuration
+    */
+    'attendance' => [
+        'max_accuracy_meters' => (int) env('ATTENDANCE_MAX_ACCURACY_METERS', 500),
+    ],
+
 ];

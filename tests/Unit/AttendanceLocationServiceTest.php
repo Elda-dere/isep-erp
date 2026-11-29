@@ -44,7 +44,7 @@ class AttendanceLocationServiceTest extends TestCase
 
     public function test_rejects_excessively_coarse_accuracy(): void
     {
-        $result = $this->service->verifyLocation(9.0300, 38.7400, 500);
+        $result = $this->service->verifyLocation(9.0300, 38.7400, 1000);
         $this->assertFalse($result['valid']);
         $this->assertStringContainsString('GPS accuracy is insufficient', $result['message']);
     }
