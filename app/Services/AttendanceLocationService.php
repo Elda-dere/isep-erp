@@ -68,10 +68,10 @@ class AttendanceLocationService
             ];
         }
 
-        // 3. Validate GPS accuracy if provided
-        $maxAccuracy = self::MAX_ACCEPTABLE_ACCURACY_METERS;
+        // 3. Validate GPS accuracy if provided against configured threshold
+        $maxAccuracy = $settings?->max_gps_accuracy ?: self::MAX_ACCEPTABLE_ACCURACY_METERS;
         try {
-            if (function_exists('app') && app()->bound('config')) {
+            if (! $settings && function_exists('app') && app()->bound('config')) {
                 $maxAccuracy = (int) config('erp.attendance.max_accuracy_meters', self::MAX_ACCEPTABLE_ACCURACY_METERS);
             }
         } catch (\Throwable) {
@@ -81,7 +81,7 @@ class AttendanceLocationService
             return [
                 'valid' => false,
                 'distance' => -1,
-                'message' => "GPS accuracy is insufficient ({$accuracy}m). Please enable 'Precise Location' in your browser/phone settings or move closer to an open window.",
+                'message' => "GPS accuracy is insufficient ({$accuracy}m, maximum allowed is {$maxAccuracy}m). Please enable 'Precise Location' in your browser/phone settings or adjust the accuracy threshold in Admin Settings.",
             ];
         }
 
